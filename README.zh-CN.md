@@ -56,7 +56,7 @@ git clone https://github.com/keyooooo/sidebar-maintainer.git `
 
 ### 配置伴生定时任务
 
-如果希望新对话在后台自动完成命名而不需要手动触发，可以在 Antigravity 的 Automations 中新建一个定时任务（例如每 15 分钟运行一次，`*/15 * * * *`），指定模型为 `gemini-4-hydrogen-low` 并开启对话复用（`--reuse-conversation`），让它执行：
+如果希望新对话在后台自动完成命名而不需要手动触发，可以在 Antigravity 的 Automations 中新建一个定时任务（例如每 2 小时运行一次，`0 */2 * * *`），指定模型为 `gemini-4-hydrogen-low` 并开启对话复用（`--reuse-conversation`），让它执行：
 
 ```bash
 # macOS / Linux / WSL

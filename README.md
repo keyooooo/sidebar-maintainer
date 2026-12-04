@@ -56,7 +56,7 @@ Because Antigravity's hook sandbox currently omits `ANTIGRAVITY_CSRF_TOKEN`, the
 
 ### Setting up the companion Scheduled Automation
 
-To process queued titles automatically without manual triggers, create a recurring Automation in Antigravity (for example, every 15 minutes with `*/15 * * * *`) using `gemini-4-hydrogen-low` and `--reuse-conversation` that runs:
+To process queued titles automatically without manual triggers, create a recurring Automation in Antigravity (for example, every 2 hours with `0 */2 * * *`) using `gemini-4-hydrogen-low` and `--reuse-conversation` that runs:
 
 ```bash
 # macOS / Linux / WSL
