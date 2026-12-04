@@ -18,6 +18,7 @@ if SCRIPT_DIR not in sys.path:
 from common import (  # noqa: E402
     WORKER_TAG,
     ConversationClient,
+    configure_utf8_stdio,
     format_turns_for_prompt,
     get_transcript_path,
     load_config,
@@ -262,6 +263,7 @@ def cmd_lock(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Antigravity Sidebar Maintainer CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 

@@ -14,6 +14,7 @@ if SCRIPT_DIR not in sys.path:
 
 from common import (  # noqa: E402
     WORKER_MAGIC_MARKER,
+    configure_utf8_stdio,
     count_user_turns_fast,
     enqueue_pending_job,
     get_plugin_data_dir,
@@ -25,6 +26,7 @@ from common import (  # noqa: E402
 
 
 def main() -> None:
+    configure_utf8_stdio()
     raw = sys.stdin.read()
     # Always respond promptly with empty JSON so the agent stops normally.
     try:
@@ -106,15 +108,27 @@ def _handle(payload: dict) -> None:
         json.dump(job, f, ensure_ascii=False)
 
     worker_script = os.path.join(SCRIPT_DIR, "summarize_worker.py")
-    subprocess.Popen(
-        [sys.executable, worker_script, job_path],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        close_fds=True,
-        env=os.environ.copy(),
-    )
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+
+    popen_kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "env": env,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    subprocess.Popen([sys.executable, worker_script, job_path], **popen_kwargs)
     log(f"stop_hook dispatched worker mode={mode} cid={cid} turns={user_turns} max_step={max_step}")
 
 

@@ -4,15 +4,26 @@
 from __future__ import annotations
 
 import datetime
-import fcntl
 import json
 import os
 import re
+import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import fcntl  # type: ignore
+except ImportError:
+    fcntl = None  # type: ignore
+
+try:
+    import msvcrt  # type: ignore
+except ImportError:
+    msvcrt = None  # type: ignore
 
 WORKER_MAGIC_MARKER = "[SIDEBAR_MAINTAINER_INTERNAL_WORKER]"
 WORKER_TAG = "sidebar-maintainer-worker"
@@ -22,20 +33,31 @@ DEFAULT_MAX_USER_CHARS = 500
 DEFAULT_MAX_ASSISTANT_CHARS = 350
 
 
+def configure_utf8_stdio() -> None:
+    """Ensure stdin/stdout/stderr use UTF-8 on Windows consoles with legacy codepages."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def utc_now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
 def get_app_data_dir() -> str:
-    return os.environ.get(
-        "ANTIGRAVITY_APP_DATA_DIR",
-        os.path.expanduser("~/.gemini/antigravity"),
-    )
+    raw = os.environ.get("ANTIGRAVITY_APP_DATA_DIR") or "~/.gemini/antigravity"
+    return os.path.expanduser(raw)
 
 
 def get_plugin_data_dir() -> str:
     base = os.environ.get("PLUGIN_DATA")
-    if not base:
+    if base:
+        base = os.path.expanduser(base)
+    else:
         base = os.path.join(
             get_app_data_dir(),
             "plugin_data",
@@ -43,6 +65,85 @@ def get_plugin_data_dir() -> str:
         )
     os.makedirs(base, exist_ok=True)
     return base
+
+
+def _atomic_write_json(path: str, payload: Any) -> None:
+    """Atomically write JSON with brief retry on Windows PermissionError contention."""
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@contextmanager
+def _file_lock(lock_path: str, blocking: bool = True, timeout_seconds: float = 10.0):
+    """Cross-platform exclusive file lock using fcntl on Unix and msvcrt on Windows."""
+    parent = os.path.dirname(os.path.abspath(lock_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd = open(lock_path, "a+b")
+    acquired = False
+    try:
+        if fcntl is not None:
+            flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+            try:
+                fcntl.flock(fd.fileno(), flags)
+                acquired = True
+            except BlockingIOError:
+                acquired = False
+        elif msvcrt is not None:
+            # Ensure at least 1 byte exists so locking byte 0 works reliably on Windows.
+            fd.seek(0, os.SEEK_END)
+            if fd.tell() == 0:
+                fd.write(b"\0")
+                fd.flush()
+            deadline = time.monotonic() + timeout_seconds
+            while True:
+                fd.seek(0)
+                try:
+                    msvcrt.locking(fd.fileno(), msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                    break
+                except OSError:
+                    if not blocking or time.monotonic() >= deadline:
+                        acquired = False
+                        break
+                    time.sleep(0.02)
+        else:
+            acquired = True
+        yield acquired
+    finally:
+        if acquired:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            elif msvcrt is not None:
+                try:
+                    fd.seek(0)
+                    msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        fd.close()
 
 
 def get_queue_path() -> str:
@@ -53,55 +154,45 @@ def enqueue_pending_job(job: Dict[str, Any]) -> None:
     """Thread/process-safe enqueue of a pending title/drift job for the background consumer."""
     qpath = get_queue_path()
     lock_path = qpath + ".lock"
-    with open(lock_path, "w", encoding="utf-8") as lfd:
-        fcntl.flock(lfd.fileno(), fcntl.LOCK_EX)
-        try:
-            items: Dict[str, Dict[str, Any]] = {}
-            if os.path.exists(qpath):
-                try:
-                    with open(qpath, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                    if isinstance(data, dict):
-                        items = data
-                except Exception:
-                    items = {}
-            cid = str(job["conversation_id"])
-            existing = items.get(cid)
-            # Preserve "initial" mode if already queued as initial
-            if existing and existing.get("mode") == "initial":
-                job["mode"] = "initial"
-            job["queued_at"] = utc_now_iso()
-            items[cid] = job
-            tmp = qpath + f".tmp.{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(items, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, qpath)
-        finally:
-            fcntl.flock(lfd.fileno(), fcntl.LOCK_UN)
+    with _file_lock(lock_path, blocking=True) as acquired:
+        if not acquired:
+            raise TimeoutError(f"Could not acquire queue lock: {lock_path}")
+        items: Dict[str, Dict[str, Any]] = {}
+        if os.path.exists(qpath):
+            try:
+                with open(qpath, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    items = data
+            except Exception:
+                items = {}
+        cid = str(job["conversation_id"])
+        existing = items.get(cid)
+        # Preserve "initial" mode if already queued as initial
+        if existing and existing.get("mode") == "initial":
+            job["mode"] = "initial"
+        job["queued_at"] = utc_now_iso()
+        items[cid] = job
+        _atomic_write_json(qpath, items)
 
 
 def pop_all_pending_jobs() -> Dict[str, Dict[str, Any]]:
     """Atomically read and clear pending jobs."""
     qpath = get_queue_path()
     lock_path = qpath + ".lock"
-    with open(lock_path, "w", encoding="utf-8") as lfd:
-        fcntl.flock(lfd.fileno(), fcntl.LOCK_EX)
+    with _file_lock(lock_path, blocking=True) as acquired:
+        if not acquired:
+            raise TimeoutError(f"Could not acquire queue lock: {lock_path}")
+        if not os.path.exists(qpath):
+            return {}
         try:
-            if not os.path.exists(qpath):
-                return {}
-            try:
-                with open(qpath, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                items = data if isinstance(data, dict) else {}
-            except Exception:
-                items = {}
-            tmp = qpath + f".tmp.{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({}, f)
-            os.replace(tmp, qpath)
-            return items
-        finally:
-            fcntl.flock(lfd.fileno(), fcntl.LOCK_UN)
+            with open(qpath, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            items = data if isinstance(data, dict) else {}
+        except Exception:
+            items = {}
+        _atomic_write_json(qpath, {})
+        return items
 
 
 def get_log_path() -> str:
@@ -182,10 +273,7 @@ def load_state(conversation_id: str) -> Dict[str, Any]:
 def save_state(conversation_id: str, state: Dict[str, Any]) -> None:
     path = get_state_path(conversation_id)
     state["updated_at"] = utc_now_iso()
-    tmp = path + f".tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    _atomic_write_json(path, state)
 
 
 @contextmanager
@@ -194,23 +282,8 @@ def conversation_lock(conversation_id: str, blocking: bool = False):
     os.makedirs(lock_dir, exist_ok=True)
     safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", conversation_id)
     lock_path = os.path.join(lock_dir, f"{safe_id}.lock")
-    fd = open(lock_path, "w", encoding="utf-8")
-    acquired = False
-    try:
-        flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
-        try:
-            fcntl.flock(fd.fileno(), flags)
-            acquired = True
-        except BlockingIOError:
-            acquired = False
+    with _file_lock(lock_path, blocking=blocking) as acquired:
         yield acquired
-    finally:
-        if acquired:
-            try:
-                fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
-        fd.close()
 
 
 class ConversationClient:
@@ -298,8 +371,10 @@ class ConversationClient:
 
 
 def get_transcript_path(conversation_id: str, explicit_path: Optional[str] = None) -> str:
-    if explicit_path and os.path.exists(explicit_path):
-        return explicit_path
+    if explicit_path:
+        expanded = os.path.expanduser(explicit_path)
+        if os.path.exists(expanded):
+            return expanded
     return os.path.join(
         get_app_data_dir(),
         "brain",

@@ -9,8 +9,8 @@ All summarization runs through Antigravity's local `ConversationService` using `
 ## Requirements
 
 - Antigravity App, CLI, or IDE running with the local Language Server (`ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` in agent tool sessions).
-- Python 3.9 or later.
-- Linux, macOS, or WSL (file locking uses Python's Unix `fcntl` module).
+- Python 3.9 or later (`python3` on macOS/Linux/WSL, or `python` / `py -3` on Windows).
+- macOS, Linux, WSL, or Windows (uses `fcntl` on Unix and `msvcrt` on Windows, with UTF-8 stdio reconfiguration for Chinese and emoji output).
 
 ## Installation
 
@@ -25,8 +25,15 @@ agy plugin install https://github.com/keyooooo/sidebar-maintainer
 Clone the repository into your global plugins folder to activate it across all workspaces:
 
 ```bash
+# macOS / Linux / WSL
 git clone https://github.com/keyooooo/sidebar-maintainer.git \
   ~/.gemini/config/plugins/sidebar-maintainer
+```
+
+```powershell
+# Windows (PowerShell)
+git clone https://github.com/keyooooo/sidebar-maintainer.git `
+  "$HOME\.gemini\config\plugins\sidebar-maintainer"
 ```
 
 To enable the plugin only for one project, clone it into `.agents/plugins/sidebar-maintainer` at that repository's root instead.
@@ -52,7 +59,13 @@ Because Antigravity's hook sandbox currently omits `ANTIGRAVITY_CSRF_TOKEN`, the
 To process queued titles automatically without manual triggers, create a recurring Automation in Antigravity (for example, every 15 minutes with `*/15 * * * *`) using `gemini-4-hydrogen-low` and `--reuse-conversation` that runs:
 
 ```bash
+# macOS / Linux / WSL
 python3 "$HOME/.gemini/config/plugins/sidebar-maintainer/scripts/cli.py" drain-queue
+```
+
+```powershell
+# Windows (PowerShell)
+python "$HOME\.gemini\config\plugins\sidebar-maintainer\scripts\cli.py" drain-queue
 ```
 
 Allowlist that exact command in the automation's permissions and enable the automation in the Automations dashboard.

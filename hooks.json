@@ -3,7 +3,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 ./scripts/stop_hook.py",
+        "command": "python ./scripts/stop_hook.py || py -3 ./scripts/stop_hook.py || python3 ./scripts/stop_hook.py",
         "timeout": 10
       }
     ]

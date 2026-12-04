@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "sidebar-maintainer",
   "displayName": "Sidebar Maintainer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Automatically titles Antigravity sidebar conversations in structured Chinese with emojis, tracks major topic shifts, and exports older segments as Markdown memories.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

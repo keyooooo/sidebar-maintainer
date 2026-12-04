@@ -9,8 +9,8 @@
 ## 运行环境
 
 - 本地运行的 Antigravity App、CLI 或 IDE（在 Agent 终端会话中可读取 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`）。
-- Python 3.9 及以上版本。
-- Linux、macOS 或 WSL（文件锁依赖 Python 标准库的 `fcntl` 模块，暂不支持原生 Windows）。
+- Python 3.9 及以上版本（macOS / Linux / WSL 使用 `python3`，Windows 使用 `python` 或 `py -3`）。
+- 支持 macOS、Linux、WSL 与原生 Windows（文件锁在 Unix 使用 `fcntl`、在 Windows 使用 `msvcrt`，并自动将标准输入输出设为 UTF-8 以正常处理中文与 Emoji）。
 
 ## 安装方式
 
@@ -25,8 +25,15 @@ agy plugin install https://github.com/keyooooo/sidebar-maintainer
 克隆到全局插件目录后，所有工作区都会生效：
 
 ```bash
+# macOS / Linux / WSL
 git clone https://github.com/keyooooo/sidebar-maintainer.git \
   ~/.gemini/config/plugins/sidebar-maintainer
+```
+
+```powershell
+# Windows (PowerShell)
+git clone https://github.com/keyooooo/sidebar-maintainer.git `
+  "$HOME\.gemini\config\plugins\sidebar-maintainer"
 ```
 
 如果只想在单个项目中启用，可以克隆到该项目根目录下的 `.agents/plugins/sidebar-maintainer`。
@@ -52,7 +59,13 @@ git clone https://github.com/keyooooo/sidebar-maintainer.git \
 如果希望新对话在后台自动完成命名而不需要手动触发，可以在 Antigravity 的 Automations 中新建一个定时任务（例如每 15 分钟运行一次，`*/15 * * * *`），指定模型为 `gemini-4-hydrogen-low` 并开启对话复用（`--reuse-conversation`），让它执行：
 
 ```bash
+# macOS / Linux / WSL
 python3 "$HOME/.gemini/config/plugins/sidebar-maintainer/scripts/cli.py" drain-queue
+```
+
+```powershell
+# Windows (PowerShell)
+python "$HOME\.gemini\config\plugins\sidebar-maintainer\scripts\cli.py" drain-queue
 ```
 
 在定时任务权限中放行上面这条命令，并在 Automations 面板中打开开关即可。
