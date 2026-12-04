@@ -7,7 +7,11 @@ on:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -17,16 +21,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate manifest, hooks, skill frontmatter, and Python scripts
+      - name: Validate manifest, hooks, skill frontmatter, and cross-platform behavior
+        shell: bash
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import json
           import os
           import py_compile
           import re
           import stat
           import subprocess
+          import sys
           import tempfile
+          import time
 
           # 1. Validate plugin.json required fields and schema constraints
           with open("plugin.json", "r", encoding="utf-8") as f:
@@ -57,6 +64,7 @@ jobs:
           with open("hooks.json", "r", encoding="utf-8") as f:
               hooks = json.load(f)
           assert isinstance(hooks, dict) and hooks, "hooks.json must contain at least one named hook group"
+          stop_cmd = None
           for group_name, group_cfg in hooks.items():
               assert isinstance(group_cfg, dict), f"Hook group {group_name} must be an object"
               for event, handlers in group_cfg.items():
@@ -65,32 +73,40 @@ jobs:
                       for h in handlers:
                           cmd = h.get("command", "")
                           assert "${PLUGIN_ROOT}" not in cmd, f"Use relative paths in hooks.json: {cmd}"
+                          if event == "Stop":
+                              stop_cmd = cmd
+          assert stop_cmd, "Expected a Stop hook command"
 
           # 3. Validate SKILL.md frontmatter
-          skill_dir = os.path.join("skills", "sidebar-maintainer")
-          skill_md = os.path.join(skill_dir, "SKILL.md")
+          skill_md = os.path.join("skills", "sidebar-maintainer", "SKILL.md")
           assert os.path.isfile(skill_md), "SKILL.md missing"
           with open(skill_md, "r", encoding="utf-8") as f:
               text = f.read()
-          m = re.match(r"^---\n(.*?)\n---\n", text, flags=re.S)
+          m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", text, flags=re.S)
           assert m, "SKILL.md missing YAML frontmatter"
           fm = m.group(1)
           assert re.search(r"^name:\s*sidebar-maintainer\s*$", fm, flags=re.M), "SKILL.md name must match folder name"
           assert re.search(r"^description:\s*", fm, flags=re.M), "SKILL.md missing description"
 
-          # 4. Compile all Python scripts and verify executable permissions
+          # 4. Compile all Python scripts (and verify executable bits on Unix)
           for fname in sorted(os.listdir("scripts")):
               if not fname.endswith(".py"):
                   continue
               fpath = os.path.join("scripts", fname)
               py_compile.compile(fpath, doraise=True)
-              mode = os.stat(fpath).st_mode
-              assert mode & stat.S_IXUSR, f"Script is not executable (0755): {fpath}"
+              if os.name != "nt":
+                  mode = os.stat(fpath).st_mode
+                  assert mode & stat.S_IXUSR, f"Script is not executable (0755): {fpath}"
 
-          # 5. Smoke-test pure helpers and stop_hook.py in an isolated temp dir
-          import sys
+          # 5. Test pure helpers, UTF-8 handling, and cross-process locking (fcntl on Unix / msvcrt on Windows)
           sys.path.insert(0, os.path.abspath("scripts"))
-          from common import format_sidebar_title, parse_json_from_llm
+          from common import (
+              conversation_lock,
+              enqueue_pending_job,
+              format_sidebar_title,
+              parse_json_from_llm,
+              pop_all_pending_jobs,
+          )
           from cli import _looks_structured
 
           title = format_sidebar_title("🛠️", "插件", "开发侧边栏自动命名插件")
@@ -102,15 +118,80 @@ jobs:
               env = os.environ.copy()
               env["PLUGIN_DATA"] = tmpdir
               env.pop("ANTIGRAVITY_CSRF_TOKEN", None)
+
+              # 5a. Cross-process non-blocking lock contention test
+              os.environ["PLUGIN_DATA"] = tmpdir
+              with conversation_lock("cid-lock-test", blocking=False) as acquired:
+                  assert acquired, "Failed to acquire initial conversation lock"
+                  probe = subprocess.run(
+                      [
+                          sys.executable,
+                          "-c",
+                          (
+                              "import os, sys\n"
+                              "sys.path.insert(0, os.path.abspath('scripts'))\n"
+                              "from common import conversation_lock\n"
+                              "with conversation_lock('cid-lock-test', blocking=False) as ok:\n"
+                              "    print('ACQUIRED' if ok else 'BLOCKED')\n"
+                          ),
+                      ],
+                      env=env,
+                      text=True,
+                      capture_output=True,
+                      check=True,
+                  )
+                  assert probe.stdout.strip() == "BLOCKED", f"Expected BLOCKED, got {probe.stdout!r}"
+
+              # 5b. Queue enqueue & pop round-trip
+              enqueue_pending_job({"conversation_id": "cid-q1", "mode": "initial", "note": "中文🐳"})
+              jobs = pop_all_pending_jobs()
+              assert "cid-q1" in jobs and jobs["cid-q1"]["note"] == "中文🐳"
+              assert pop_all_pending_jobs() == {}
+
+              # 5c. Execute exact hooks.json command via native OS shell with UTF-8 Chinese/Emoji payload
+              transcript_path = os.path.join(tmpdir, "transcript.jsonl")
+              with open(transcript_path, "w", encoding="utf-8") as tf:
+                  tf.write(
+                      json.dumps(
+                          {"type": "USER_INPUT", "step_index": 0, "content": "帮我适配 Windows 🐳"},
+                          ensure_ascii=False,
+                      )
+                      + "\n"
+                  )
+              hook_input = json.dumps(
+                  {
+                      "terminationReason": "NO_TOOL_CALL",
+                      "conversationId": "cid-hook-utf8",
+                      "transcriptPath": transcript_path,
+                      "lastUserInput": "帮我适配 Windows 🐳",
+                  },
+                  ensure_ascii=False,
+              )
+              shell_cmd = ["cmd", "/c", stop_cmd] if os.name == "nt" else ["sh", "-c", stop_cmd]
               proc = subprocess.run(
-                  ["python3", "./scripts/stop_hook.py"],
-                  input=json.dumps({"terminationReason": "NO_TOOL_CALL", "conversationId": "test-cid"}),
-                  text=True,
+                  shell_cmd,
+                  input=hook_input.encode("utf-8"),
                   capture_output=True,
                   env=env,
                   check=True,
               )
-              assert proc.stdout.strip() == "{}", f"Unexpected stop_hook stdout: {proc.stdout!r}"
+              assert proc.stdout.decode("utf-8").strip() == "{}", (
+                  f"Unexpected stop_hook stdout={proc.stdout!r}, stderr={proc.stderr!r}"
+              )
+              queued = pop_all_pending_jobs()
+              assert "cid-hook-utf8" in queued and queued["cid-hook-utf8"]["mode"] == "initial", (
+                  f"Hook did not enqueue job: {queued}"
+              )
 
-          print("All plugin validations passed!")
+              # 5d. CLI lock/unlock smoke test with UTF-8 output
+              cli_proc = subprocess.run(
+                  [sys.executable, os.path.join("scripts", "cli.py"), "lock", "--conversation-id", "cid-cli-test"],
+                  env=env,
+                  capture_output=True,
+                  check=True,
+              )
+              lock_out = json.loads(cli_proc.stdout.decode("utf-8"))
+              assert lock_out["user_locked"] is True
+
+          print(f"All plugin validations passed on {sys.platform}!")
           PY

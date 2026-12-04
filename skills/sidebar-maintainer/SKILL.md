@@ -13,10 +13,12 @@ description: >-
 This plugin automatically maintains left-sidebar titles via a non-blocking `Stop`
 hook (`hooks.json`), and provides this skill for on-demand operations.
 
-Resolve the plugin CLI script from the global install path (or workspace install
-path when installed inside `.agents/plugins/`):
+Resolve the plugin CLI script and Python executable according to the current OS:
+
+- **macOS / Linux / WSL (bash)**:
 
 ```bash
+PY="python3"
 if [ -f "$HOME/.gemini/config/plugins/sidebar-maintainer/scripts/cli.py" ]; then
   CLI="$HOME/.gemini/config/plugins/sidebar-maintainer/scripts/cli.py"
 elif [ -f ".agents/plugins/sidebar-maintainer/scripts/cli.py" ]; then
@@ -25,6 +27,18 @@ else
   echo "sidebar-maintainer cli.py not found" >&2
 fi
 ```
+
+- **Windows (PowerShell)**:
+
+```powershell
+$PY = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "py" }
+$CLI = Join-Path $HOME ".gemini\config\plugins\sidebar-maintainer\scripts\cli.py"
+if (-not (Test-Path $CLI)) {
+  $CLI = ".agents\plugins\sidebar-maintainer\scripts\cli.py"
+}
+```
+
+Use `"$PY" "$CLI" ...` (or `& $PY $CLI ...` in PowerShell; pass `-3` right after `py` when using the `py` launcher) for all subcommands below.
 
 ## Operations
 

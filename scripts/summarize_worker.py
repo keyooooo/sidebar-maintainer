@@ -16,6 +16,7 @@ if SCRIPT_DIR not in sys.path:
 from common import (  # noqa: E402
     WORKER_TAG,
     ConversationClient,
+    configure_utf8_stdio,
     conversation_lock,
     format_sidebar_title,
     format_turns_for_prompt,
@@ -300,6 +301,7 @@ def _apply_title_and_tags(
 
 
 def main() -> None:
+    configure_utf8_stdio()
     if len(sys.argv) < 2:
         return
     job_path = sys.argv[1]
