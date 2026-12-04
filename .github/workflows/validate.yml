@@ -1,0 +1,116 @@
+name: Validate Antigravity Plugin
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate manifest, hooks, skill frontmatter, and Python scripts
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import py_compile
+          import re
+          import stat
+          import subprocess
+          import tempfile
+
+          # 1. Validate plugin.json required fields and schema constraints
+          with open("plugin.json", "r", encoding="utf-8") as f:
+              manifest = json.load(f)
+
+          allowed_keys = {
+              "$schema", "name", "displayName", "description", "version",
+              "disabled", "logo", "suggestedPrompts", "skills", "author",
+              "homepage", "repository", "license", "keywords", "extensions",
+          }
+          unknown = set(manifest) - allowed_keys
+          assert not unknown, f"Unknown top-level keys in plugin.json: {unknown}"
+
+          name = manifest.get("name", "")
+          assert re.match(r"^[a-z0-9]+(-[a-z0-9]+)*$", name), f"Invalid plugin name: {name!r}"
+          for forbidden in ("antigravity", "gemini", "claude", "cursor"):
+              assert not name.startswith(forbidden), f"Plugin name must not start with {forbidden}"
+
+          logo = manifest.get("logo")
+          if logo:
+              assert not logo.startswith(("http://", "https://", "/")), f"Logo must be relative: {logo}"
+              assert os.path.isfile(logo), f"Logo file not found: {logo}"
+
+          prompts = manifest.get("suggestedPrompts", [])
+          assert isinstance(prompts, list) and len(prompts) <= 3, "suggestedPrompts must have at most 3 items"
+
+          # 2. Validate hooks.json structure and script paths
+          with open("hooks.json", "r", encoding="utf-8") as f:
+              hooks = json.load(f)
+          assert isinstance(hooks, dict) and hooks, "hooks.json must contain at least one named hook group"
+          for group_name, group_cfg in hooks.items():
+              assert isinstance(group_cfg, dict), f"Hook group {group_name} must be an object"
+              for event, handlers in group_cfg.items():
+                  if event in ("Stop", "SessionStart", "PreInvocation", "PostInvocation"):
+                      assert isinstance(handlers, list), f"{event} must be a flat list of handlers"
+                      for h in handlers:
+                          cmd = h.get("command", "")
+                          assert "${PLUGIN_ROOT}" not in cmd, f"Use relative paths in hooks.json: {cmd}"
+
+          # 3. Validate SKILL.md frontmatter
+          skill_dir = os.path.join("skills", "sidebar-maintainer")
+          skill_md = os.path.join(skill_dir, "SKILL.md")
+          assert os.path.isfile(skill_md), "SKILL.md missing"
+          with open(skill_md, "r", encoding="utf-8") as f:
+              text = f.read()
+          m = re.match(r"^---\n(.*?)\n---\n", text, flags=re.S)
+          assert m, "SKILL.md missing YAML frontmatter"
+          fm = m.group(1)
+          assert re.search(r"^name:\s*sidebar-maintainer\s*$", fm, flags=re.M), "SKILL.md name must match folder name"
+          assert re.search(r"^description:\s*", fm, flags=re.M), "SKILL.md missing description"
+
+          # 4. Compile all Python scripts and verify executable permissions
+          for fname in sorted(os.listdir("scripts")):
+              if not fname.endswith(".py"):
+                  continue
+              fpath = os.path.join("scripts", fname)
+              py_compile.compile(fpath, doraise=True)
+              mode = os.stat(fpath).st_mode
+              assert mode & stat.S_IXUSR, f"Script is not executable (0755): {fpath}"
+
+          # 5. Smoke-test pure helpers and stop_hook.py in an isolated temp dir
+          import sys
+          sys.path.insert(0, os.path.abspath("scripts"))
+          from common import format_sidebar_title, parse_json_from_llm
+          from cli import _looks_structured
+
+          title = format_sidebar_title("🛠️", "插件", "开发侧边栏自动命名插件")
+          assert title == "🛠️ 插件 | 开发侧边栏自动命名插件", f"Unexpected title: {title}"
+          assert _looks_structured(title)
+          assert parse_json_from_llm('```json\n{"drifted": false}\n```') == {"drifted": False}
+
+          with tempfile.TemporaryDirectory() as tmpdir:
+              env = os.environ.copy()
+              env["PLUGIN_DATA"] = tmpdir
+              env.pop("ANTIGRAVITY_CSRF_TOKEN", None)
+              proc = subprocess.run(
+                  ["python3", "./scripts/stop_hook.py"],
+                  input=json.dumps({"terminationReason": "NO_TOOL_CALL", "conversationId": "test-cid"}),
+                  text=True,
+                  capture_output=True,
+                  env=env,
+                  check=True,
+              )
+              assert proc.stdout.strip() == "{}", f"Unexpected stop_hook stdout: {proc.stdout!r}"
+
+          print("All plugin validations passed!")
+          PY

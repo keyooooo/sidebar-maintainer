@@ -1,0 +1,28 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "sidebar-maintainer",
+  "displayName": "Sidebar Maintainer",
+  "version": "0.1.0",
+  "description": "Automatically titles Antigravity sidebar conversations in structured Chinese with emojis, tracks major topic shifts, and exports older segments as Markdown memories.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "重新总结并更新当前对话的侧边栏标题",
+    "批量整理我最近 15 个对话的侧边栏标题",
+    "把当前对话前面聊过的旧主题整理成记忆总结文件"
+  ],
+  "author": {
+    "name": "keyooooo",
+    "url": "https://github.com/keyooooo"
+  },
+  "homepage": "https://github.com/keyooooo/sidebar-maintainer#readme",
+  "repository": "https://github.com/keyooooo/sidebar-maintainer",
+  "license": "MIT",
+  "keywords": [
+    "sidebar",
+    "conversation",
+    "title",
+    "summary",
+    "memory",
+    "organization"
+  ]
+}
