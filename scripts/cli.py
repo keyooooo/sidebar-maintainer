@@ -19,10 +19,12 @@ from common import (  # noqa: E402
     WORKER_TAG,
     ConversationClient,
     configure_utf8_stdio,
+    enqueue_pending_job,
     format_turns_for_prompt,
     get_transcript_path,
     load_config,
     load_state,
+    log,
     pop_all_pending_jobs,
     read_transcript_turns,
     run_hydrogen_low_prompt,
@@ -233,6 +235,9 @@ def cmd_generate_memory(args: argparse.Namespace) -> None:
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
+MAX_QUEUE_RETRIES = 3
+
+
 def cmd_drain_queue(args: argparse.Namespace) -> None:
     client = ConversationClient()
     jobs = pop_all_pending_jobs()
@@ -250,7 +255,30 @@ def cmd_drain_queue(args: argparse.Namespace) -> None:
             res["id"] = cid
             results.append(res)
         except Exception as e:
-            results.append({"id": cid, "status": "error", "error": str(e)})
+            retries = int(job.get("retry_count", 0)) + 1
+            requeued = False
+            if retries <= MAX_QUEUE_RETRIES:
+                retry_job = dict(job)
+                retry_job["retry_count"] = retries
+                retry_job["last_error"] = str(e)
+                try:
+                    enqueue_pending_job(retry_job)
+                    requeued = True
+                except Exception as eq_err:
+                    log(f"drain-queue failed to re-enqueue cid={cid}: {eq_err}")
+            log(
+                f"drain-queue error cid={cid} (retry {retries}/{MAX_QUEUE_RETRIES}, "
+                f"requeued={requeued}): {e}"
+            )
+            results.append(
+                {
+                    "id": cid,
+                    "status": "error",
+                    "error": str(e),
+                    "retry_count": retries,
+                    "requeued": requeued,
+                }
+            )
     print(json.dumps({"drained": len(results), "results": results}, ensure_ascii=False, indent=2))
 
 

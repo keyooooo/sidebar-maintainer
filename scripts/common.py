@@ -566,11 +566,9 @@ def run_hydrogen_low_prompt(
         if not worker_cid:
             raise RuntimeError(f"CreateConversation returned no id: {res}")
 
-        # Immediately archive so it stays hidden from the sidebar while running
-        try:
-            client.update_conversation(worker_cid, {"archived": True})
-        except Exception as e:
-            log(f"Warning: failed to archive worker {worker_cid}: {e}")
+        # Do NOT archive worker_cid while running: in Antigravity hub-2.41.1+,
+        # UpdateConversation(archived=True) immediately cancels active execution.
+        # The finally block deletes this ephemeral worker right after completion.
 
         deadline = time.time() + timeout_seconds
         # Give the worker a brief moment to transition into RUNNING or finish

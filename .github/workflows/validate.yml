@@ -195,3 +195,7 @@ jobs:
 
           print(f"All plugin validations passed on {sys.platform}!")
           PY
+
+      - name: Run regression unit tests
+        shell: bash
+        run: python -m unittest discover -s tests -v
